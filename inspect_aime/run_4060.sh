@@ -13,27 +13,50 @@ set -u
 cd "$(dirname "$0")/.."
 LOGS=${LOGS:-logs/inspect}
 GPU_MEM=${GPU_MEM:-0.90}     # 0.90 was the floor and ceiling on this card, see run_aime_4060.sh
-CONN=${CONN:-8}              # requests in flight; vLLM queues what does not fit
 mkdir -p "$LOGS"
 
-stage() {  # name model thinking
-  local name=$1 model=$2 thinking=$3 dir="$LOGS/$1"
+# The sweep applies these in backends.prepare_cuda_env(), which runs inside
+# VllmBackend.__init__. Inspect starts vLLM itself and never constructs that
+# class, so nothing sets them on this path and vLLM fails to find nvcc.
+# A pip-only install ships nvcc and ninja inside the venv but not on PATH, and
+# flashinfer's JIT sampler does not compile against that nvcc.
+VENV=${VENV:-.venv-inspect}
+if [[ -z "${CUDA_HOME:-}" ]]; then
+  nvcc=$(ls -d "$VENV"/lib/python*/site-packages/nvidia/cu*/bin/nvcc 2>/dev/null | tail -1)
+  [[ -n "$nvcc" ]] && export CUDA_HOME="${nvcc%/bin/nvcc}"
+fi
+export PATH="$PWD/$VENV/bin${CUDA_HOME:+:$CUDA_HOME/bin}:$PATH"
+export VLLM_USE_FLASHINFER_SAMPLER=${VLLM_USE_FLASHINFER_SAMPLER:-0}
+INSPECT=${INSPECT:-$VENV/bin/inspect}
+[[ -x "$INSPECT" ]] || INSPECT=inspect
+
+# `conn` is per stage, not global. MiniCPM5 must run one answer at a time:
+# at 32k only ~1 sequence fits the ~36k-token KV cache on 8 GB, and with more
+# in flight vLLM preempts one and rebuilds it in 8,192-token prefill chunks,
+# whose activations hit fragmented memory. That crashed the earlier sweep three
+# times on 18 Sep, which is why run_aime_4060.sh uses --chunk-size 1 for it.
+# Qwen3.5-2B is smaller and tolerated 6 in flight there.
+stage() {  # name model thinking conn
+  local name=$1 model=$2 thinking=$3 conn=$4 dir="$LOGS/$1"
   if [[ -f "$dir/DONE" ]]; then echo "== $name: done, skipping"; return; fi
   mkdir -p "$dir"
+  # models/ holds local copies; without this Inspect re-downloads from the Hub.
+  local path="models/${model##*/}"; path="${path,,}"
+  [[ -d "$path" ]] && model="$PWD/$path"
   local last; last=$(ls -t "$dir"/*.eval 2>/dev/null | head -1)
   echo "== $name: $(date '+%F %T') ${last:+retrying $last}"
   if [[ -n "$last" ]]; then
-    inspect eval-retry "$last" --log-dir "$dir" --max-connections "$CONN" --display plain
+    "$INSPECT" eval-retry "$last" --log-dir "$dir" --max-connections "$conn" --display plain
   else
-    inspect eval inspect_aime/task.py -T thinking="$thinking" \
+    "$INSPECT" eval inspect_aime/task.py -T thinking="$thinking" \
       --model "vllm/$model" \
       -M gpu_memory_utilization="$GPU_MEM" -M enforce_eager=true -M max_model_len=34816 \
-      --max-connections "$CONN" --log-dir "$dir" --display plain
+      --max-connections "$conn" --log-dir "$dir" --display plain
   fi && touch "$dir/DONE"
 }
 
-stage minicpm5-think  openbmb/MiniCPM5-2B true  || exit 1
-stage qwen-think      Qwen/Qwen3.5-2B    true  || exit 1
-stage qwen-nothink    Qwen/Qwen3.5-2B    false || exit 1
+stage minicpm5-think  openbmb/MiniCPM5-2B true  "${CONN_MINICPM:-1}" || exit 1
+stage qwen-think      Qwen/Qwen3.5-2B    true  "${CONN_QWEN:-6}"    || exit 1
+stage qwen-nothink    Qwen/Qwen3.5-2B    false "${CONN_QWEN:-6}"    || exit 1
 
-python inspect_aime/analyze.py "$LOGS"/*/*.eval | tee "$LOGS/summary.txt"
+"$VENV/bin/python" inspect_aime/analyze.py "$LOGS"/*/*.eval | tee "$LOGS/summary.txt"
