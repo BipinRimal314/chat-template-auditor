@@ -18,8 +18,9 @@ def rows(path):
     name = f"{log.eval.model} thinking={log.eval.task_args.get('thinking')}"
     out = []
     for s in log.samples or []:
-        up = s.scores.get("aime_scorer")
-        term = s.scores.get("termination")
+        scores = s.scores or {}  # None while a sample is still running in an in-progress log
+        up = scores.get("aime_scorer")
+        term = scores.get("termination")
         if up is None or term is None:
             continue           # sample errored or run was interrupted
         out.append({"id": s.id, "correct": up.value == "C",
