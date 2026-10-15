@@ -36,6 +36,7 @@ INSPECT=${INSPECT:-$VENV/bin/inspect}
 # whose activations hit fragmented memory. That crashed the earlier sweep three
 # times on 18 Sep, which is why run_aime_4060.sh uses --chunk-size 1 for it.
 # Qwen3.5-2B is smaller and tolerated 6 in flight there.
+# --log-buffer 1: write each sample when it finishes; the default buffer lost about an hour of samples to a power-off on 15 Oct.
 stage() {  # name model thinking conn
   local name=$1 model=$2 thinking=$3 conn=$4 dir="$LOGS/$1"
   if [[ -f "$dir/DONE" ]]; then echo "== $name: done, skipping"; return; fi
@@ -46,12 +47,12 @@ stage() {  # name model thinking conn
   local last; last=$(ls -t "$dir"/*.eval 2>/dev/null | head -1)
   echo "== $name: $(date '+%F %T') ${last:+retrying $last}"
   if [[ -n "$last" ]]; then
-    "$INSPECT" eval-retry "$last" --log-dir "$dir" --max-connections "$conn" --display plain
+    "$INSPECT" eval-retry "$last" --log-dir "$dir" --max-connections "$conn" --log-buffer 1 --display plain
   else
     "$INSPECT" eval inspect_aime/task.py -T thinking="$thinking" \
       --model "vllm/$model" \
       -M gpu_memory_utilization="$GPU_MEM" -M enforce_eager=true -M max_model_len=34816 \
-      --max-connections "$conn" --log-dir "$dir" --display plain
+      --max-connections "$conn" --log-buffer 1 --log-dir "$dir" --display plain
   fi && touch "$dir/DONE"
 }
 
