@@ -1,5 +1,13 @@
 # Does inspect_evals' AIME grader credit answers that never finished?
 
+## Status (Closed)
+
+- The grader bug (`inspect_evals/utils/aime_common.py` crediting a truncated completion whose last substantive line ends in the target) was reproduced against `main` (`3df3f7f`) and filed upstream as [UKGovernmentBEIS/inspect_evals#2701](https://github.com/UKGovernmentBEIS/inspect_evals/issues/2701) (2026-10-15; still open with 0 replies as of 2026-12-24).
+- Running the upstream `aime_scorer` over the saved endings of the September sweep (`results/vllm-4060/*.jsonl`) credited **0 of 164** truncated or looped answers, showing the bug is rare in practice on that prompt.
+- The 30-hour `inspect_aime` sweep was stopped after 17 of 60 samples in stage 1 and **closed as unnecessary** (2026-11-07).
+
+---
+
 `inspect_evals` is the shared library of Inspect evaluations. Its AIME scorer
 (`inspect_evals/utils/aime_common.py`) grades the **last substantive line** of a
 completion. If generation stopped at the token cap in the middle of reasoning,
